@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1a0b2e">
+<title>你是呆呆吗？</title>
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; overscroll-behavior:none; touch-action:none; }
+  body {
+    background: radial-gradient(ellipse at 50% 34%, #5a1a6e 0%, #2d0b4e 34%, #1c0733 68%, #10041f 100%);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    display:flex; align-items:center; justify-content:center; position:relative;
+    -webkit-font-smoothing:antialiased;
+  }
+  #scene { position:fixed; inset:0; z-index:1; }
+
+  .center { position:relative; z-index:3; text-align:center; pointer-events:none; padding:0 24px; padding-top:env(safe-area-inset-top, 0px); display:flex; flex-direction:column; align-items:center; }
+  .heart-space { width:1px; height:250px; }
+  .title {
+    font-size:clamp(22px,6vw,38px); font-weight:600; letter-spacing:4px;
+    color:#ffe4f2; text-shadow:0 0 22px rgba(255,120,190,.75); opacity:0;
+    animation:rise 1.6s ease-out .6s forwards;
+  }
+  .subtitle {
+    margin-top:12px; font-size:clamp(11px,3vw,15px); letter-spacing:5px;
+    color:rgba(255,175,220,.75); opacity:0; animation:rise 1.6s ease-out 1s forwards;
+  }
+  @keyframes rise { from{opacity:0;transform:translateY(22px)} to{opacity:1;transform:translateY(0)} }
+
+  .hint {
+    position:fixed; bottom:calc(28px + env(safe-area-inset-bottom, 0px)); left:0; right:0; text-align:center; z-index:4;
+    font-size:12px; letter-spacing:2px; color:rgba(255,180,220,.75);
+    text-shadow:0 0 10px rgba(255,110,180,.55); opacity:0;
+    animation:rise 1.4s ease-out 1.8s forwards, breathe 2.8s ease-in-out 3.2s infinite; pointer-events:none;
+  }
+  @keyframes breathe { 0%,100%{opacity:.4} 50%{opacity:.9} }
+
+  .burst-word {
+    position:fixed; z-index:5; color:#fff0f8; font-size:18px; font-weight:600; pointer-events:none;
+    text-shadow:0 0 12px rgba(255,120,190,.95), 0 0 24px rgba(255,90,160,.65);
+    animation:wordUp 1.6s ease-out forwards;
+  }
+  @keyframes wordUp {
+    0%   { opacity:0; transform:translate(-50%,0) scale(.6); }
+    20%  { opacity:1; transform:translate(-50%,-14px) scale(1.12); }
+    100% { opacity:0; transform:translate(-50%,-92px) scale(1); }
+  }
+</style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div class="center">
+    <div class="heart-space"></div>
+    <div class="title">每一次心跳都是在想你</div>
+    <div class="subtitle">愿你每天都被温柔包围</div>
+  </div>
+  <div class="hint">轻触屏幕 · 我有话对你说 ✨</div>
+
+<script>
+(function(){
+  var canvas = document.getElementById('scene');
+  var ctx = canvas.getContext('2d');
+  var W, H, DPR, cx, cy, S, FOC;
+  var particles = [];
+  var motes = [];        // 漂浮星光 / 迷你爱心
+  var orbiters = [];     // 环绕光点
+  var petals = [];       // 飘落花瓣
+  var ripples = [];      // 心跳涟漪
+  var fireworks = [];    // 爱心烟花（轻触/自动绽放的心形粒子）
+  var prevBreathSin = 1;
+  var flowMul = 1;       // 当前流动速度倍率（平滑趋近目标）
+  var flowTarget = 1;    // 目标倍率：触摸时升高，松开回到 1
+  var N = 1400;
+  var clock = 0;
+  var state = 'flow';                 // flow 流淌 -> scatter 散开 -> gather 聚拢 -> flow
+  var timer = 0;
+  var words = ['呆呆，抱抱你','呆呆，亲亲你','呆呆，贴贴～','想抱住呆呆','呆呆，么么哒','只想黏着呆呆','揉揉呆呆的头','呆呆，手牵手','呆呆，喜欢你','呆呆，心动了','想你了，呆呆','呆呆 ❤','呆呆，怦然心动','只喜欢呆呆','呆呆最好啦','呆呆，好喜欢你'];
+
+  function resize(){
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    N = W < 600 ? 1100 : 1500;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    var r = document.querySelector('.heart-space').getBoundingClientRect();
+    cx = r.left + r.width/2;
+    cy = r.top + r.height/2;
+    S  = Math.min(W * 0.24, 88);
+    FOC = S * 4;
+    build();
+    buildAmbience();
+  }
+
+  // 心形轮廓参数方程（经典），t∈[0,2π) 沿边缘一圈
+  // x = 16sin³t ; y = 13cos t -5cos2t -2cos3t -cos4t
+  function heartCurve(t){
+    var st = Math.sin(t);
+    var x = 16*st*st*st;
+    var y = 13*Math.cos(t) - 5*Math.cos(2*t) - 2*Math.cos(3*t) - Math.cos(4*t);
+    return { x: x/17, y: y/17 };
+  }
+
+  function build(){
+    particles = [];
+    for (var i=0;i<N;i++){
+      // 每个粒子沿心形边缘的相位，速度略有差异 → 你追我赶的流动
+      var t = Math.random()*Math.PI*2;
+      var speed = 0.004 + Math.random()*0.010;      // 沿轮廓流动的角速度
+      // 半径分布：多数贴着轮廓，少数在内部，形成有厚度的流带
+      var rr = Math.random();
+      var layer = rr < 0.55 ? (0.86 + Math.random()*0.14)   // 外缘流带
+                : rr < 0.85 ? (0.55 + Math.random()*0.3)    // 中层
+                : (Math.random()*0.55);                     // 内部
+      // 深度方向：前中后都有，绕 Y 轴旋转时能看到立体流层
+      var depth = (Math.random()*2-1) * 0.5;
+      particles.push({
+        t: t, speed: speed, layer: layer, depth: depth,
+        wob: Math.random()*Math.PI*2,                 // 抖动/呼吸相位
+        x:0, y:0, z:0, px:0, py:0, pz:0,             // 当前/上一帧位置（画拖尾）
+        hx:0, hy:0, hz:0,
+        vx:0, vy:0, vz:0, delay: Math.random()*20,
+        drag: 0.90 + Math.random()*0.09,
+        r: 0.8 + Math.random()*1.3,
+        hueSeed: Math.random(),
+        born: 0
+      });
+    }
+  }
+
+  // 计算某粒子在时刻 t 的"家"位置（3D 心形流带上的一点）
+  function homeAt(p, t){
+    var c = heartCurve(t);
+    // 心跳呼吸
+    var breath = 1 + 0.03*Math.sin(clock*0.045);
+    // 轻微摆动让流带不死板
+    var wob = 1 + 0.02*Math.sin(clock*0.03 + p.wob);
+    var k = S * p.layer * breath * wob;
+    p.hx = c.x * k;
+    p.hy = -c.y * k;
+    p.hz = p.depth * S * 0.9;
+  }
+
+  function scatter(){
+    if (state === 'scatter') return;
+    for (var i=0;i<particles.length;i++){
+      var p = particles[i];
+      var dx = p.x, dy = p.y, dz = p.z;
+      var d = Math.hypot(dx,dy,dz) || 1;
+      var f = 3.4 + Math.random()*5.2;
+      p.vx = dx/d*f + (Math.random()-.5)*3.4;
+      p.vy = dy/d*f + (Math.random()-.5)*3.4 - 0.6;
+      p.vz = dz/d*f + (Math.random()-.5)*2.6;
+      p.burstAt = timer + p.delay;
+    }
+    state = 'scatter'; timer = 0;
+  }
+
+  function heartColor(hueSeed, lightAdj, alpha){
+    // 第一版梦幻紫粉调：粉红 → 玫红 → 淡紫
+    var hue = 320 + hueSeed*35;
+    var l = Math.max(20, Math.min(86, 50 + (lightAdj||0)));
+    return 'hsla(' + hue + ',100%,' + l + '%,' + (alpha==null?1:alpha) + ')';
+  }
+
+  // ===== 氛围点缀：漂浮星光 / 环绕光点 / 飘落花瓣 / 心跳涟漪 =====
+  function buildAmbience(){
+    motes = [];
+    var mc = W < 600 ? 55 : 90;
+    for (var i=0;i<mc;i++){
+      motes.push({
+        x: Math.random()*W, y: Math.random()*H,
+        r: 0.5 + Math.random()*1.5,
+        sp: 0.10 + Math.random()*0.35,          // 上浮速度
+        sway: Math.random()*Math.PI*2,          // 左右摇摆相位
+        swaySp: 0.006 + Math.random()*0.012,
+        twinkle: Math.random()*Math.PI*2,       // 闪烁相位
+        hueSeed: Math.random(),
+        heart: Math.random() < 0.3              // 三成画成迷你爱心
+      });
+    }
+    orbiters = [];
+    var oc = 9;
+    for (var j=0;j<oc;j++){
+      orbiters.push({
+        t: Math.random()*Math.PI*2,
+        sp: (0.005 + Math.random()*0.006) * (Math.random()<0.5?1:-1),
+        rx: S*(1.25 + Math.random()*0.95),      // 椭圆轨道横半径
+        ry: S*(0.55 + Math.random()*0.55),      // 竖半径
+        tilt: (Math.random()-0.5)*0.5,
+        r: 1 + Math.random()*1.4,
+        hueSeed: Math.random(),
+        px: null, py: null
+      });
+    }
+    petals = [];
+    var pc = W < 600 ? 16 : 26;
+    for (var k=0;k<pc;k++){
+      petals.push({
+        x: Math.random()*W, y: Math.random()*H,
+        r: 3 + Math.random()*4.5,
+        sp: 0.25 + Math.random()*0.45,          // 下落速度
+        sway: Math.random()*Math.PI*2,
+        swaySp: 0.008 + Math.random()*0.014,
+        rot: Math.random()*Math.PI*2,
+        rotSp: (Math.random()-0.5)*0.02,
+        hueSeed: Math.random(),
+        alpha: 0.18 + Math.random()*0.26
+      });
+    }
+    ripples = [];
+  }
+
+  // 漂浮星光 + 迷你爱心（背景层，缓缓上浮）
+  function drawMotes(){
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=0;i<motes.length;i++){
+      var m = motes[i];
+      m.y -= m.sp;
+      m.sway += m.swaySp;
+      m.twinkle += 0.03;
+      if (m.y < -12){ m.y = H + 12; m.x = Math.random()*W; }
+      var x = m.x + Math.sin(m.sway)*12;
+      var tw = 0.45 + 0.55*Math.sin(m.twinkle);
+      var a = 0.18 + 0.5*Math.max(0,tw);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = heartColor(m.hueSeed, 14);
+      if (m.heart){
+        var s = m.r*1.5;
+        ctx.beginPath();
+        ctx.moveTo(x, m.y + s*0.9);
+        ctx.bezierCurveTo(x - s*1.4, m.y - s*0.3, x - s*0.5, m.y - s*1.3, x, m.y - s*0.45);
+        ctx.bezierCurveTo(x + s*0.5, m.y - s*1.3, x + s*1.4, m.y - s*0.3, x, m.y + s*0.9);
+        ctx.closePath(); ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.arc(x, m.y, m.r, 0, Math.PI*2); ctx.fill();
+        if (m.r > 1.6){
+          ctx.globalAlpha = a*0.4;
+          ctx.strokeStyle = heartColor(m.hueSeed, 24);
+          ctx.lineWidth = .6;
+          ctx.beginPath();
+          ctx.moveTo(x - m.r*2.4, m.y); ctx.lineTo(x + m.r*2.4, m.y);
+          ctx.moveTo(x, m.y - m.r*2.4); ctx.lineTo(x, m.y + m.r*2.4);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 飘落花瓣（粉紫叶片，轻轻旋转下落）
+  function drawPetals(){
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=0;i<petals.length;i++){
+      var p = petals[i];
+      p.y += p.sp;
+      p.sway += p.swaySp;
+      p.rot += p.rotSp;
+      if (p.y > H + 20){ p.y = -20; p.x = Math.random()*W; }
+      var x = p.x + Math.sin(p.sway)*18;
+      var tw = 0.55 + 0.45*Math.sin(p.sway*1.7);
+      ctx.save();
+      ctx.translate(x, p.y); ctx.rotate(p.rot);
+      ctx.globalAlpha = p.alpha * tw;
+      ctx.fillStyle = heartColor(p.hueSeed, 12);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, p.r*0.55, p.r, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 环绕光点（绕心做椭圆轨道，带短拖尾）
+  function drawOrbiters(hcy, scale){
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=0;i<orbiters.length;i++){
+      var o = orbiters[i];
+      o.t += o.sp;
+      var x = cx + Math.cos(o.t)*o.rx*scale;
+      var y = hcy + (Math.sin(o.t)*o.ry + Math.cos(o.t)*o.rx*o.tilt*0.28)*scale;
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = heartColor(o.hueSeed, 12);
+      ctx.beginPath(); ctx.arc(x, y, o.r*2.6, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = heartColor(o.hueSeed, 30);
+      ctx.beginPath(); ctx.arc(x, y, o.r, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 心跳涟漪：每次心跳由强转弱时，从心向外荡开一圈柔光
+  function drawRipples(hcy, scale){
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=ripples.length-1;i>=0;i--){
+      var rp = ripples[i];
+      rp.r += 2.4;
+      rp.life -= 0.011;
+      if (rp.life <= 0){ ripples.splice(i,1); continue; }
+      ctx.globalAlpha = rp.life*0.32;
+      ctx.strokeStyle = heartColor(rp.hue, 16);
+      ctx.lineWidth = 1.5 + rp.life*1.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, hcy, rp.r*scale, rp.r*0.62*scale, 0, 0, Math.PI*2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ===== 爱心烟花：一簇小爱心向外绽放、旋转上飘、渐隐 =====
+  function spawnFirework(x, y, big){
+    var count = big ? (W < 600 ? 18 : 26) : (W < 600 ? 11 : 15);
+    var power = big ? 1 : 0.72;
+    for (var i=0;i<count;i++){
+      var ang = (Math.PI*2) * (i/count) + Math.random()*0.35;
+      var sp = (1.6 + Math.random()*3.2) * power;
+      fireworks.push({
+        x: x, y: y,
+        vx: Math.cos(ang)*sp,
+        vy: Math.sin(ang)*sp - 1.1,       // 略带上飘
+        size: (2.2 + Math.random()*3.2) * power,
+        rot: Math.random()*Math.PI*2,
+        rotSp: (Math.random()-0.5)*0.18,
+        life: 1,
+        decay: 0.010 + Math.random()*0.010,
+        hueSeed: Math.random(),
+        drag: 0.972 + Math.random()*0.012
+      });
+    }
+  }
+
+  function drawFireworks(){
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=fireworks.length-1;i>=0;i--){
+      var f = fireworks[i];
+      f.x += f.vx; f.y += f.vy;
+      f.vx *= f.drag; f.vy = f.vy*f.drag - 0.028;   // 阻尼 + 轻微上浮
+      f.rot += f.rotSp;
+      f.life -= f.decay;
+      if (f.life <= 0){ fireworks.splice(i,1); continue; }
+      var a = Math.max(0, f.life);
+      var s = f.size * (0.6 + 0.4*a);
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rot);
+      // 外层柔光
+      ctx.globalAlpha = a*0.28;
+      ctx.fillStyle = heartColor(f.hueSeed, 18);
+      heartShape(ctx, s*1.9);
+      ctx.fill();
+      // 亮心
+      ctx.globalAlpha = a*0.92;
+      ctx.fillStyle = heartColor(f.hueSeed, 30);
+      heartShape(ctx, s);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 以当前路径原点为中心画一颗心（尺寸 s）
+  function heartShape(c, s){
+    c.beginPath();
+    c.moveTo(0, s*0.9);
+    c.bezierCurveTo(-s*1.35, -s*0.25, -s*0.5, -s*1.35, 0, -s*0.48);
+    c.bezierCurveTo(s*0.5, -s*1.35, s*1.35, -s*0.25, 0, s*0.9);
+    c.closePath();
+  }
+
+  // 下方发光光环
+  function drawHalo(ringY, breath, alpha){
+    var rx = S * (1.65 + 0.05*breath), ry = S * 0.44;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i=0;i<5;i++){
+      var t = i/4;
+      ctx.beginPath();
+      ctx.ellipse(cx, ringY, rx*(0.86 + t*0.18), ry*(0.86 + t*0.18), 0, 0, Math.PI*2);
+      ctx.strokeStyle = heartColor(0.15, 8, alpha * (0.10 + 0.16*(1-Math.abs(t-0.4))));
+      ctx.lineWidth = 2 + 6*(1-Math.abs(t-0.5)*2);
+      ctx.stroke();
+    }
+    var g = ctx.createRadialGradient(cx, ringY, 0, cx, ringY, rx*0.95);
+    g.addColorStop(0, heartColor(0.12, 6, alpha*0.20));
+    g.addColorStop(1, 'rgba(180,40,140,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(cx, ringY, rx*0.95, ry*0.8, 0, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+
+  function tick(){
+    clock++; timer++;
+    // 速度平滑趋近：每帧靠近目标一点点，越接近越慢 → 渐进的加速/减速
+    flowMul += (flowTarget - flowMul) * 0.035;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0,0,W,H);
+
+    var floatY = Math.sin(clock*0.018) * 9;
+    var breath = Math.sin(clock*0.045);
+    var hcy = cy + floatY;
+    var scale = 1 + 0.035*breath;
+
+    // 背景氛围：漂浮星光 + 飘落花瓣（在爱心下层）
+    drawMotes();
+    drawPetals();
+
+    // 不旋转：正面朝向，只保留粒子流动
+    var yaw   = 0;
+    var pitch = 0;
+    var cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    var cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+
+    var bright = 1;
+    if (state === 'scatter') bright = 1 - 0.6*Math.min(1, timer/80);
+    else if (state === 'gather') bright = 0.42 + 0.58*Math.min(1, timer/110);
+
+    // 心跳涟漪：呼吸节奏每次由低谷回升时荡开一圈（约每 2.3 秒一次）
+    if (prevBreathSin < 0 && breath >= 0 && state === 'flow'){
+      ripples.push({ r: S*0.5, life: 1, hue: Math.random() });
+    }
+    prevBreathSin = breath;
+
+    // drawHalo(hcy + S*1.55, breath, bright); // 已按需求去掉下方光圈
+
+    // 更新粒子
+    for (var i=0;i<particles.length;i++){
+      var p = particles[i];
+      // 保存上一帧位置（用于拖尾）
+      p.px = p.x; p.py = p.y; p.pz = p.z;
+
+      if (state === 'flow'){
+        // 沿心形流带游走，速度随触摸平滑变化
+        p.t += p.speed * flowMul;
+        homeAt(p, p.t);
+        var jit = 0.25;
+        p.x = p.hx + Math.sin(clock*0.03 + p.wob)*jit;
+        p.y = p.hy + Math.cos(clock*0.032 + p.wob)*jit;
+        p.z = p.hz + Math.sin(clock*0.02 + p.wob)*1.2;
+        // 持续流动，不再自动散开
+      } else if (state === 'scatter'){
+        if (timer >= p.burstAt){
+          p.x += p.vx; p.y += p.vy; p.z += p.vz;
+          p.vx *= 0.978; p.vy *= 0.978; p.vz *= 0.978;
+        }
+        if (timer > 110){ state = 'gather'; timer = 0; }
+      } else { // gather
+        homeAt(p, p.t);                       // 目标随流动更新
+        if (timer > p.delay*0.6){
+          var spring = 0.032 + p.depth*0.012;
+          p.vx += (p.hx-p.x)*spring; p.vy += (p.hy-p.y)*spring; p.vz += (p.hz-p.z)*spring*0.7;
+          p.vx *= p.drag; p.vy *= p.drag; p.vz *= p.drag;
+          p.x += p.vx; p.y += p.vy; p.z += p.vz;
+        }
+        if (timer > 190){
+          p.x = p.hx; p.y = p.hy; p.z = p.hz; p.vx = p.vy = p.vz = 0;
+          if (i === particles.length-1){ state = 'flow'; timer = 0; }
+        }
+      }
+
+      var X = p.x*scale, Y = p.y*scale, Z = p.z*scale;
+      var X1 = X*cosY + Z*sinY;
+      var Z1 = -X*sinY + Z*cosY;
+      var Y2 = Y*cosP - Z1*sinP;
+      var Z2 = Y*sinP + Z1*cosP;
+      var persp = FOC / Math.max(130, FOC - Z2);
+      p.sx = cx + X1*persp;
+      p.sy = hcy + Y2*persp;
+      p.dz = Z2;
+      p.pr = p.r * persp * (1 + 0.08*breath);
+    }
+
+    particles.sort(function(a,b){ return a.dz - b.dz; });
+
+    ctx.globalCompositeOperation = 'lighter';
+    var depthSpan = S*1.4;
+    for (var j=0;j<particles.length;j++){
+      var q = particles[j];
+      // 拖尾：从上一帧位置到当前位置画一条淡光带 → 流动感核心
+      if (state === 'flow' || state === 'gather'){
+        var dx = q.sx - q.px, dy = q.sy - q.py;
+        var dd = Math.hypot(dx,dy);
+        if (dd > 0.2 && dd < 40){
+          var front = Math.max(0, Math.min(1, (q.dz/depthSpan + 1)/2));
+          ctx.globalAlpha = bright * 0.30 * (0.5 + 0.5*front);
+          ctx.strokeStyle = heartColor(q.hueSeed, 6 + 18*front);
+          ctx.lineWidth = q.pr * 1.5;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(q.px, q.py); ctx.lineTo(q.sx, q.sy); ctx.stroke();
+        }
+      }
+      var front2 = Math.max(0, Math.min(1, (q.dz/depthSpan + 1)/2));
+      var lAdj = -14 + 30*front2;
+      var rr = q.pr;
+      var a = bright * 0.9;
+
+      // 外层 bloom
+      ctx.globalAlpha = a * (0.12 + 0.08*front2);
+      ctx.fillStyle = heartColor(q.hueSeed, lAdj);
+      ctx.beginPath(); ctx.arc(q.sx, q.sy, rr*2.4, 0, Math.PI*2); ctx.fill();
+      // 亮核
+      ctx.globalAlpha = a * 0.92;
+      ctx.fillStyle = heartColor(q.hueSeed, lAdj + 16);
+      ctx.beginPath(); ctx.arc(q.sx, q.sy, rr, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 前景氛围：环绕光点 + 心跳涟漪（衬托-heart）
+    drawOrbiters(hcy, scale);
+    drawRipples(hcy, scale);
+
+    // 低频自动绽放：约每 6 秒一朵，画面不触摸时也有爱心烟花
+    if (clock % 360 === 0){
+      spawnFirework(W*(0.18 + Math.random()*0.64), H*(0.22 + Math.random()*0.44), false);
+    }
+    drawFireworks();
+
+    requestAnimationFrame(tick);
+  }
+
+  var lastTouch = 0;
+  function onTap(e){
+    // 只拦手机在 touchstart 后补发的 click；每次真实触摸都放行，连点照样出字
+    if (e.type === 'touchstart') {
+      lastTouch = Date.now();
+    } else if (Date.now() - lastTouch < 700) {
+      return; // 这是触摸补发的 click，忽略
+    }
+    var x, y;
+    if (e.touches && e.touches.length){ x = e.touches[0].clientX; y = e.touches[0].clientY; }
+    else { x = e.clientX; y = e.clientY; }
+    // 轻触：绽放一朵爱心烟花 + 飘字，不打断爱心流动
+    spawnFirework(x, y, true);
+    var w = document.createElement('div');
+    w.className = 'burst-word';
+    w.textContent = words[Math.floor(Math.random()*words.length)];
+    w.style.left = x + 'px'; w.style.top = (y - 20) + 'px';
+    document.body.appendChild(w);
+    setTimeout(function(){ if(w.parentNode) w.parentNode.removeChild(w); }, 1700);
+  }
+  // 触摸/按住时加快流动，松开后目标回到 1（由 flowMul 平滑过渡）
+  function flowFast(){ flowTarget = 2.8; }
+  function flowNormal(){ flowTarget = 1; }
+  window.addEventListener('resize', resize);
+  window.addEventListener('click', onTap);
+  window.addEventListener('touchstart', onTap, {passive:true});
+  window.addEventListener('touchstart', flowFast, {passive:true});
+  window.addEventListener('touchend', flowNormal);
+  window.addEventListener('touchcancel', flowNormal);
+  window.addEventListener('mousedown', flowFast);
+  window.addEventListener('mouseup', flowNormal);
+  window.addEventListener('mouseleave', flowNormal);
+
+  resize();
+  // 开场从远处聚拢进流动
+  for (var i=0;i<particles.length;i++){
+    var p = particles[i];
+    var ang = Math.random()*Math.PI*2;
+    var rad = 200 + Math.random()*260;
+    p.x = cx + Math.cos(ang)*rad; p.y = cy + Math.sin(ang)*rad; p.z = p.depth*S*0.9;
+    p.px = p.x; p.py = p.y; p.pz = p.z;
+  }
+  state = 'gather'; timer = 0;
+  tick();
+})();
+</script>
+</body>
+</html>
